@@ -1,6 +1,5 @@
 import os
 import random
-import json
 import math
 import colorsys
 from datetime import datetime
@@ -9,114 +8,292 @@ import streamlit.components.v1 as components
 import requests
 from PIL import Image, ImageStat, ImageFilter, ImageDraw
 
-# --------------------------------------------------
-# 1. JSONデータ保存・復元ロジック（セッション単位の動作を考慮）
-# --------------------------------------------------
-DATA_FILE = "closet_data.json"
-
-def load_closet_data():
-    if os.path.exists(DATA_FILE):
-        try:
-            with open(DATA_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return (
-                    data.get("tops", []),
-                    data.get("bottoms", [])
-                )
-        except Exception:
-            return [], []
-    return [], []
-
-def save_closet_data():
-    try:
-        data = {
-            "tops": st.session_state.tops_list,
-            "bottoms": st.session_state.bottoms_list
-        }
-        with open(DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+HAS_TORCH = False
+try:
+    import torch
+    import torch.nn as nn
+    from torchvision import models, transforms
+    HAS_TORCH = True
+except ImportError:
+    HAS_TORCH = False
 
 # --------------------------------------------------
-# 2. ページ設定 & 画像UI再現カスタムCSS
+# 1. ページ設定 & 高コントラスト配色CSS（サイドバー内のカード・ボタンを白背景に統一）
 # --------------------------------------------------
 st.set_page_config(page_title="服選ビーカー", page_icon="👕", layout="wide")
 
 st.markdown(
     """
     <style>
-    /* 全体の背景を淡いブルーグレーに */
-    .stApp {
-        background-color: #f4f7fc;
-        color: #1e293b;
+    /* =========================================
+       1. メイン画面全体の背景と文字色を強制固定
+       ========================================= */
+    .stApp,
+    [data-testid="stAppViewContainer"],
+    [data-testid="stHeader"] {
+        background-color: #f4f7fc !important;
+        color: #0f172a !important;
     }
-    /* 左サイドバーを画像のダークネイビーに */
-    section[data-testid="stSidebar"] {
-        background-color: #1e2d4a !important;
+
+    section.main p,
+    section.main span,
+    section.main label,
+    section.main div,
+    section.main li,
+    section.main h1,
+    section.main h2,
+    section.main h3,
+    section.main h4 {
+        color: #0f172a !important;
+    }
+    section.main [data-testid="stCaptionContainer"] p {
+        color: #475569 !important;
+    }
+
+    /* メイン画面のテキスト入力欄 */
+    section.main input[type="text"] {
+        background-color: #ffffff !important;
+        color: #0f172a !important;
+        border: 1.5px solid #94a3b8 !important;
+        border-radius: 8px !important;
+    }
+    section.main input[type="text"]::placeholder {
+        color: #64748b !important;
+        opacity: 1 !important;
+    }
+
+    /* メイン画面のセレクトボックス */
+    section.main div[data-baseweb="select"] > div {
+        background-color: #ffffff !important;
+        color: #0f172a !important;
+        border: 1.5px solid #94a3b8 !important;
+    }
+    section.main div[data-baseweb="select"] span,
+    section.main div[data-baseweb="select"] div {
+        color: #0f172a !important;
+    }
+    section.main div[data-baseweb="select"] svg {
+        color: #0f172a !important;
+        fill: #0f172a !important;
+    }
+
+    /* ドロップダウン選択肢メニュー（白背景 × 黒文字） */
+    ul[role="listbox"],
+    div[data-baseweb="popover"] ul {
+        background-color: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
+    }
+    ul[role="listbox"] li,
+    div[data-baseweb="popover"] li {
+        color: #0f172a !important;
+        background-color: #ffffff !important;
+    }
+    ul[role="listbox"] li:hover,
+    div[data-baseweb="popover"] li:hover,
+    ul[role="listbox"] li[aria-selected="true"] {
+        background-color: #eff6ff !important;
+        color: #1d4ed8 !important;
+    }
+
+    /* メイン画面のExpander */
+    section.main details,
+    section.main [data-testid="stExpander"] {
+        background-color: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
+        border-radius: 10px !important;
+        padding: 4px 10px !important;
+    }
+    section.main details summary,
+    section.main details summary span,
+    section.main details summary p {
+        color: #0f172a !important;
+        font-weight: 700 !important;
+    }
+
+    /* メイン画面のサブボタン */
+    section.main div.stButton > button:not([kind="primary"]) {
+        background-color: #ffffff !important;
+        color: #0f172a !important;
+        border: 1px solid #cbd5e1 !important;
+        border-radius: 8px !important;
+    }
+    section.main div.stButton > button:not([kind="primary"]):hover {
+        background-color: #f1f5f9 !important;
+        border-color: #94a3b8 !important;
+    }
+
+    /* 無効化ボタン */
+    section.main div.stButton > button:disabled {
+        background-color: #e2e8f0 !important;
+        color: #475569 !important;
+        border: 1px solid #cbd5e1 !important;
+        opacity: 1 !important;
+    }
+    section.main div.stButton > button:disabled p {
+        color: #475569 !important;
+    }
+
+    /* プライマリボタン */
+    div.stButton > button[kind="primary"] {
+        background-color: #1d4ed8 !important;
+        border: 1px solid #1d4ed8 !important;
+        color: #ffffff !important;
+        font-weight: 700 !important;
+        border-radius: 10px !important;
+        padding: 0.6rem 1rem !important;
+    }
+    div.stButton > button[kind="primary"] p,
+    div.stButton > button[kind="primary"] span {
         color: #ffffff !important;
     }
-    section[data-testid="stSidebar"] label,
-    section[data-testid="stSidebar"] p,
-    section[data-testid="stSidebar"] span,
-    section[data-testid="stSidebar"] h1,
-    section[data-testid="stSidebar"] h2,
-    section[data-testid="stSidebar"] h3 {
-        color: #ffffff !important;
+    div.stButton > button[kind="primary"]:hover {
+        background-color: #1e40af !important;
     }
-    section[data-testid="stSidebar"] div[data-baseweb="select"] > div {
-        background-color: #2b3f66 !important;
-        color: #ffffff !important;
-        border: 1px solid #3f588a !important;
+
+    /* 通知アラート */
+    div[data-testid="stAlert"] {
+        background-color: #eff6ff !important;
+        border: 1px solid #bfdbfe !important;
+        border-radius: 10px !important;
     }
-    /* カードデザイン */
-    .ui-card {
-        background-color: #ffffff;
-        border-radius: 14px;
-        padding: 20px 22px;
-        box-shadow: 0 4px 14px rgba(30, 45, 74, 0.06);
-        border: 1px solid #e2e8f0;
-        margin-bottom: 16px;
-    }
-    .ui-card-header {
-        background: linear-gradient(90deg, #1d4ed8, #2563eb);
-        color: #ffffff;
-        font-weight: 700;
-        font-size: 16px;
-        padding: 10px 16px;
-        border-radius: 10px;
-        margin-bottom: 14px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-    /* サイドバー内の天気カード */
-    .weather-box {
-        background-color: #ffffff;
+    div[data-testid="stAlert"] p,
+    div[data-testid="stAlert"] span,
+    div[data-testid="stAlert"] div {
         color: #1e293b !important;
+    }
+
+    /* =========================================
+       2. 左サイドバー（紺色ベース上に、白いカード・白い入力欄を統一配置）
+       ========================================= */
+    html body section[data-testid="stSidebar"] {
+        background-color: #1e2d4a !important;
+    }
+    /* サイドバー直下のラベル・見出しは白文字 */
+    html body section[data-testid="stSidebar"] > div p,
+    html body section[data-testid="stSidebar"] > div label,
+    html body section[data-testid="stSidebar"] h1,
+    html body section[data-testid="stSidebar"] h2,
+    html body section[data-testid="stSidebar"] h3 {
+        color: #ffffff !important;
+    }
+    html body section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
+        color: #cbd5e1 !important;
+    }
+
+    /* サイドバー内のセレクトボックス（白背景 × 濃い黒紺文字・矢印） */
+    html body section[data-testid="stSidebar"] div[data-baseweb="select"] > div {
+        background-color: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
+        border-radius: 8px !important;
+    }
+    html body section[data-testid="stSidebar"] div[data-baseweb="select"] span,
+    html body section[data-testid="stSidebar"] div[data-baseweb="select"] div,
+    html body section[data-testid="stSidebar"] div[data-baseweb="select"] input {
+        color: #0f172a !important;
+        -webkit-text-fill-color: #0f172a !important;
+        font-weight: 600 !important;
+    }
+    html body section[data-testid="stSidebar"] div[data-baseweb="select"] svg,
+    html body section[data-testid="stSidebar"] div[data-baseweb="select"] path {
+        color: #0f172a !important;
+        fill: #0f172a !important;
+    }
+
+    /* ★ サイドバー内のExpander（「気温・天気を手動で微調整する」）を白背景 × 濃い文字に ★ */
+    html body section[data-testid="stSidebar"] [data-testid="stExpander"],
+    html body section[data-testid="stSidebar"] details,
+    html body section[data-testid="stSidebar"] details > summary,
+    html body section[data-testid="stSidebar"] details > div {
+        background-color: #ffffff !important;
+        color: #0f172a !important;
+    }
+    html body section[data-testid="stSidebar"] [data-testid="stExpander"] {
+        border: 1px solid #cbd5e1 !important;
+        border-radius: 10px !important;
+    }
+    html body section[data-testid="stSidebar"] details p,
+    html body section[data-testid="stSidebar"] details span,
+    html body section[data-testid="stSidebar"] details label,
+    html body section[data-testid="stSidebar"] details div {
+        color: #0f172a !important;
+        font-weight: 600 !important;
+    }
+    html body section[data-testid="stSidebar"] details > summary:hover {
+        background-color: #f1f5f9 !important;
+    }
+    html body section[data-testid="stSidebar"] details svg,
+    html body section[data-testid="stSidebar"] details path {
+        color: #0f172a !important;
+        fill: #0f172a !important;
+    }
+
+    /* ★ サイドバー内のボタン（「クローゼットを空にする」）を白背景 × 濃い文字に ★ */
+    html body section[data-testid="stSidebar"] div.stButton > button {
+        background-color: #ffffff !important;
+        color: #0f172a !important;
+        border: 1px solid #cbd5e1 !important;
+        border-radius: 8px !important;
+    }
+    html body section[data-testid="stSidebar"] div.stButton > button:hover {
+        background-color: #f1f5f9 !important;
+    }
+    html body section[data-testid="stSidebar"] div.stButton > button p {
+        color: #0f172a !important;
+        font-weight: 700 !important;
+    }
+
+    /* ★ サイドバー内の天気カードを白背景（#ffffff）× 濃い文字に統一 ★ */
+    .weather-box {
+        background-color: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
         border-radius: 12px;
         padding: 14px 16px;
         margin-top: 10px;
         margin-bottom: 14px;
-        box-shadow: 0 3px 10px rgba(0,0,0,0.15);
+        box-shadow: 0 3px 10px rgba(0,0,0,0.18);
     }
-    .weather-box * {
-        color: #1e293b !important;
+    .weather-box div,
+    .weather-box span {
+        color: #0f172a !important;
     }
-    .temp-max {
-        color: #ef4444 !important;
+    .weather-box .api-tag {
+        font-size: 12px;
+        font-weight: 700;
+        color: #1d4ed8 !important;
+    }
+    .weather-box .temp-max {
+        color: #dc2626 !important;
         font-weight: 800;
         font-size: 18px;
     }
-    .temp-min {
-        color: #3b82f6 !important;
+    .weather-box .temp-min {
+        color: #2563eb !important;
         font-weight: 800;
         font-size: 18px;
     }
-    /* おすすめコーデ結果カード */
+
+    /* =========================================
+       3. セクション見出し・結果カード・ランキング行
+       ========================================= */
+    .section-heading {
+        background-color: transparent !important;
+        color: #0f172a !important;
+        font-weight: 800;
+        font-size: 20px;
+        padding: 4px 0 8px 12px;
+        border-left: 5px solid #1d4ed8;
+        border-bottom: 2px solid #cbd5e1;
+        margin-bottom: 14px;
+        letter-spacing: 0.02em;
+    }
+    .section-heading .step-num {
+        color: #1d4ed8 !important;
+        font-weight: 900;
+        margin-right: 4px;
+    }
     .result-banner {
         background-color: #1e2d4a;
-        color: #ffffff;
+        color: #ffffff !important;
         padding: 10px 16px;
         border-radius: 10px 10px 0 0;
         font-weight: 700;
@@ -124,29 +301,46 @@ st.markdown(
     }
     .result-body {
         background-color: #ffffff;
-        border: 1px solid #cbd5e1;
+        border: 1.5px solid #cbd5e1;
         border-top: none;
         border-radius: 0 0 10px 10px;
         padding: 18px;
         text-align: center;
         margin-bottom: 14px;
     }
-    .score-badge {
-        color: #2563eb;
+    .result-body .outfit-title {
+        font-size: 20px;
+        font-weight: 800;
+        color: #0f172a !important;
+    }
+    .result-body .score-badge {
+        color: #1d4ed8 !important;
         font-size: 28px;
         font-weight: 800;
         margin: 6px 0;
+    }
+    .result-body .score-sub {
+        font-size: 13px;
+        color: #475569 !important;
+        font-weight: 600;
     }
     .rank-row {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        padding: 8px 12px;
+        padding: 9px 14px;
         border-radius: 8px;
-        background-color: #f8fafc;
-        border: 1px solid #e2e8f0;
+        background-color: #ffffff;
+        border: 1px solid #cbd5e1;
         margin-bottom: 6px;
         font-size: 14px;
+    }
+    .rank-row .rank-text {
+        color: #0f172a !important;
+    }
+    .rank-row .rank-score {
+        font-weight: 700;
+        color: #1d4ed8 !important;
     }
     .rank-num {
         display: inline-block;
@@ -155,33 +349,22 @@ st.markdown(
         line-height: 22px;
         text-align: center;
         border-radius: 50%;
-        background-color: #2563eb;
-        color: #ffffff;
+        background-color: #1d4ed8;
+        color: #ffffff !important;
         font-weight: 700;
         font-size: 12px;
         margin-right: 8px;
-    }
-    /* プライマリボタンを画像のような鮮やかなブルーに */
-    div.stButton > button[kind="primary"] {
-        background-color: #1d4ed8 !important;
-        border-color: #1d4ed8 !important;
-        color: #ffffff !important;
-        font-weight: 700 !important;
-        border-radius: 10px !important;
-        padding: 0.6rem 1rem !important;
-    }
-    div.stButton > button[kind="primary"]:hover {
-        background-color: #1e40af !important;
     }
     </style>
     """,
     unsafe_allow_html=True
 )
 
+# セッション中のみ保持（タブを閉じたり再読み込みしたらリセットされる）
 if "tops_list" not in st.session_state:
-    saved_tops, saved_bottoms = load_closet_data()
-    st.session_state.tops_list = saved_tops
-    st.session_state.bottoms_list = saved_bottoms
+    st.session_state.tops_list = []
+if "bottoms_list" not in st.session_state:
+    st.session_state.bottoms_list = []
 
 TOP_KEYWORDS = [
     "tシャツ", "ロンt", "半袖tシャツ", "長袖ロンt", "ロングスリーブtシャツ", "ポロシャツ", "ヘンリーネック", "ラグラン",
@@ -680,8 +863,52 @@ def analyze_clothing_features(img):
 
     return true_aspect, arm_skin_ratio, sleeve_continuity, leg_skin_ratio, full_leg_continuity, has_crotch_split
 
-# --- 服の種類（形状）のみ判定 ---
+def predict_with_pytorch(img, target_category):
+    MODEL_PATH = "closet_model.pth"
+    if not HAS_TORCH or not os.path.exists(MODEL_PATH):
+        return None
+
+    try:
+        checkpoint = torch.load(MODEL_PATH, map_location=torch.device('cpu'))
+        classes = checkpoint['classes']
+        
+        model = models.mobilenet_v3_small(weights=None)
+        num_ftrs = model.classifier[3].in_features
+        model.classifier[3] = nn.Linear(num_ftrs, len(classes))
+        model.load_state_dict(checkpoint['state_dict'])
+        model.eval()
+
+        transform = transforms.Compose([
+            transforms.Resize((224, 224)),
+            transforms.ToTensor(),
+            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+        ])
+
+        input_tensor = transform(img.convert('RGB')).unsqueeze(0)
+        with torch.no_grad():
+            outputs = model(input_tensor)
+            _, preds = torch.max(outputs, 1)
+            predicted_name = classes[preds[0]]
+
+            if target_category == "ボトムス":
+                if any(b_kw in predicted_name for b_kw in ["パンツ", "スラックス", "チノ", "デニム", "スカート", "ショーツ"]):
+                    return predicted_name
+                return None
+            elif target_category == "トップス":
+                if any(t_kw in predicted_name for t_kw in ["Tシャツ", "ロンT", "パーカー", "ブラウス", "カーディガン", "スウェット", "ニット", "シャツ"]):
+                    return predicted_name
+                return None
+
+            return predicted_name
+    except Exception:
+        return None
+
+# --- 服の種類（形状）のみ判定（色判別なし） ---
 def analyze_clothing_type(img, selected_category):
+    deep_pred = predict_with_pytorch(img, selected_category)
+    if deep_pred:
+        return deep_pred
+
     true_aspect, arm_skin_ratio, sleeve_continuity, leg_skin_ratio, full_leg_continuity, has_crotch_split = analyze_clothing_features(img)
     w, h = img.size
 
@@ -750,7 +977,6 @@ def add_top_item():
         if valid:
             if val not in st.session_state.tops_list:
                 st.session_state.tops_list.append(val)
-                save_closet_data()
                 st.session_state["input_top_val"] = ""
         else:
             st.toast(msg, icon="⚠️")
@@ -762,7 +988,6 @@ def add_bottom_item():
         if valid:
             if val not in st.session_state.bottoms_list:
                 st.session_state.bottoms_list.append(val)
-                save_closet_data()
                 st.session_state["input_bottom_val"] = ""
         else:
             st.toast(msg, icon="⚠️")
@@ -772,10 +997,9 @@ def delete_item(category, index):
         st.session_state.tops_list.pop(index)
     elif category == "bottom" and index < len(st.session_state.bottoms_list):
         st.session_state.bottoms_list.pop(index)
-    save_closet_data()
 
 # --------------------------------------------------
-# 3. 左サイドバー（画像のダークネイビーデザイン＋外部気象APIカード）
+# 2. 左サイドバー（すべて白カード × 黒文字に統一）
 # --------------------------------------------------
 st.sidebar.markdown("## 👕 服選ビーカー")
 st.sidebar.caption("AIがあなたにぴったりのコーデを提案")
@@ -817,14 +1041,14 @@ weather_icon = "☀️" if auto_weather == "晴れ" else ("☁️" if auto_weath
 st.sidebar.markdown(
     f"""
     <div class="weather-box">
-        <div style="font-size:12px; font-weight:700; color:#2563eb !important;">外部の気象APIから自動取得</div>
-        <div style="font-size:14px; font-weight:700; margin:4px 0 8px 0;">{selected_city}（今日）</div>
+        <div class="api-tag">外部の気象APIから自動取得</div>
+        <div style="font-size:15px; font-weight:800; margin:4px 0 8px 0;">{selected_city}（今日）</div>
         <div style="display:flex; align-items:center; justify-content:space-between;">
-            <div style="font-size:32px;">{weather_icon}</div>
+            <div style="font-size:34px;">{weather_icon}</div>
             <div style="text-align:right;">
                 <div>最高 <span class="temp-max">{auto_max}°C</span></div>
                 <div>最低 <span class="temp-min">{auto_min}°C</span></div>
-                <div style="font-size:13px; font-weight:600;">{auto_weather}</div>
+                <div style="font-size:13px; font-weight:700;">{auto_weather}</div>
             </div>
         </div>
     </div>
@@ -842,40 +1066,37 @@ with st.sidebar.expander("🌡️ 気温・天気を手動で微調整する"):
 if st.sidebar.button("🗑️ クローゼットを空にする", key="btn_clear_closet", use_container_width=True):
     st.session_state.tops_list = []
     st.session_state.bottoms_list = []
-    save_closet_data()
     st.rerun()
 
 # --------------------------------------------------
-# 4. メイン画面（画像のカード構成に準拠）
+# 3. メイン画面
 # --------------------------------------------------
-st.markdown("### 👕 服選ビーカー ー あなたにぴったりのコーデを提案")
-
 col_left, col_right = st.columns([1.05, 1.15], gap="large")
 
 # --- 左カラム：服の登録 ＋ 最終手段カメラ ---
 with col_left:
-    st.markdown('<div class="ui-card-header">1. 服の登録（クローゼット）</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading"><span class="step-num">1.</span> 服の登録（クローゼット）</div>', unsafe_allow_html=True)
     st.caption("持っている「トップス」と「ボトムス」の名前を登録してください。")
 
     c_top, c_bot = st.columns(2)
     with c_top:
         st.markdown("**トップス**")
-        st.text_input("例: Tシャツ、シャツ、ニット", key="input_top_val", on_change=add_top_item, label_visibility="collapsed", placeholder="トップスを入力してEnter")
+        st.text_input("トップス入力", key="input_top_val", on_change=add_top_item, label_visibility="collapsed", placeholder="例: Tシャツ、シャツ")
         if st.session_state.tops_list:
             for idx, item in enumerate(st.session_state.tops_list):
                 r1, r2 = st.columns([4, 1])
-                r1.markdown(f"・{item}")
+                r1.markdown(f"**・{item}**")
                 r2.button("✕", key=f"del_t_{idx}", on_click=delete_item, args=("top", idx))
         else:
             st.caption("※未登録")
 
     with c_bot:
         st.markdown("**ボトムス**")
-        st.text_input("例: デニム、チノパン、スラックス", key="input_bottom_val", on_change=add_bottom_item, label_visibility="collapsed", placeholder="ボトムスを入力してEnter")
+        st.text_input("ボトムス入力", key="input_bottom_val", on_change=add_bottom_item, label_visibility="collapsed", placeholder="例: デニム、チノパン")
         if st.session_state.bottoms_list:
             for idx, item in enumerate(st.session_state.bottoms_list):
                 r1, r2 = st.columns([4, 1])
-                r1.markdown(f"・{item}")
+                r1.markdown(f"**・{item}**")
                 r2.button("✕", key=f"del_b_{idx}", on_click=delete_item, args=("bottom", idx))
         else:
             st.caption("※未登録")
@@ -910,12 +1131,11 @@ with col_left:
                     st.session_state.tops_list.append(final_name)
                 elif category == "ボトムス" and final_name not in st.session_state.bottoms_list:
                     st.session_state.bottoms_list.append(final_name)
-                save_closet_data()
                 st.success(f"「{final_name}」を登録しました！")
                 st.rerun()
 
 # --------------------------------------------------
-# 5. 100点満点スコアリングロジック（目的50点 + 気温50点）
+# 4. 100点満点スコアリングロジック（目的50点 + 気温50点・配色なし）
 # --------------------------------------------------
 SCENE_RULES = {
     "面接・フォーマル・冠婚葬祭": {
@@ -967,7 +1187,6 @@ def calc_100_score(top_name, bottom_name, scene_name, max_t):
     b_low = bottom_name.lower()
     rules = SCENE_RULES.get(scene_name, {"top_prefer": [], "top_avoid": [], "bottom_prefer": [], "bottom_avoid": []})
 
-    # 1. 目的との相性（50点満点）
     scene_score = 30
     if any(kw in t_low for kw in rules["top_prefer"]):
         scene_score += 10
@@ -979,7 +1198,6 @@ def calc_100_score(top_name, bottom_name, scene_name, max_t):
         scene_score -= 20
     scene_score = max(0, min(50, scene_score))
 
-    # 2. 気温との相性（50点満点）
     temp_score = 32
     is_short_sleeve = any(kw in t_low for kw in ["tシャツ", "半袖", "タンクトップ", "ポロシャツ"]) and "ロンt" not in t_low and "ロング" not in t_low
     is_warm_top = any(kw in t_low for kw in ["ニット", "セーター", "パーカー", "スウェット", "トレーナー", "コート", "ダウン", "ジャケット", "ブルゾン", "カーディガン", "ロンt"])
@@ -1001,7 +1219,7 @@ def calc_100_score(top_name, bottom_name, scene_name, max_t):
 
 # --- 右カラム：結果表示＆上位3パターン＆別候補切り替え ---
 with col_right:
-    st.markdown('<div class="ui-card-header">2. コーデ決定・結果表示</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading"><span class="step-num">2.</span> コーデ決定・結果表示</div>', unsafe_allow_html=True)
 
     condition_key = (
         scene,
@@ -1055,9 +1273,9 @@ with col_right:
             f"""
             <div class="result-banner">👕 服選ビーカー ｜ 👑 おすすめコーデ（{idx + 1}位）</div>
             <div class="result-body">
-                <div style="font-size:20px; font-weight:800; color:#0f172a;">{chosen_top} ＋ {chosen_bottom}</div>
+                <div class="outfit-title">{chosen_top} ＋ {chosen_bottom}</div>
                 <div class="score-badge">{total_sc}点</div>
-                <div style="font-size:12px; color:#64748b;">（目的との相性 {s_sc}/50点 ＋ 気温との相性 {t_sc}/50点）</div>
+                <div class="score-sub">（目的との相性 {s_sc}/50点 ＋ 気温との相性 {t_sc}/50点）</div>
             </div>
             """,
             unsafe_allow_html=True
@@ -1070,12 +1288,12 @@ with col_right:
 
         st.markdown("**🏆 候補の例（上位3パターン）**")
         for r_i, (r_tot, _, _, r_t, r_b) in enumerate(cands):
-            active_bg = "border: 2px solid #2563eb; background-color: #eff6ff;" if r_i == idx else ""
+            active_bg = "border: 2px solid #1d4ed8; background-color: #eff6ff;" if r_i == idx else ""
             st.markdown(
                 f"""
                 <div class="rank-row" style="{active_bg}">
-                    <div><span class="rank-num">{r_i + 1}</span><b>{r_t} ＋ {r_b}</b></div>
-                    <div style="font-weight:700; color:#1d4ed8;">{r_tot}点</div>
+                    <div class="rank-text"><span class="rank-num">{r_i + 1}</span><b>{r_t} ＋ {r_b}</b></div>
+                    <div class="rank-score">{r_tot}点</div>
                 </div>
                 """,
                 unsafe_allow_html=True
